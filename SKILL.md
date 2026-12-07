@@ -30,3 +30,13 @@ Exit 3 = not logged in: ask the user to run `! mayo login --user <account>` (pas
   it notifies the 代理人 and the approver.
 - `mayo leave cancel <LeaveRequestFormId>` previews; `--yes` deletes a pending/returned form.
   An approved form needs `--reason` and becomes a withdrawal request that goes to approval — confirm with the user first.
+
+## Approve (supervisor)
+
+- `mayo pending --json` — forms waiting for you, with `Reason` (blank = none given), `AgentName`, `Attachments`.
+  Show the user the list with reasons before approving.
+- `mayo approve <FormId|prefix>... [--comment ...]` previews; `--yes` approves. It notifies the applicant and
+  cannot be undone from your side — approve only the ids the user confirmed. `--all` also takes non-leave forms
+  (忘打卡 etc.) and anything that arrived after the preview, so prefer explicit ids.
+- Multi-level forms leave `pending` once you sign but stay `簽核中` for the next approver; check with
+  `mayo raw GET pt/api/LeaveRequestForms/<id>`.

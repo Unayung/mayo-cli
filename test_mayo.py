@@ -42,5 +42,17 @@ def test_log_line():
     assert mayo.log_line({"Foo": 1, "Bar": None}) == "Foo=1"
 
 
+def test_pick_forms():
+    rows = [{"FormId": "8decb417-aa"}, {"FormId": "8f5dbaab-bb"}, {"FormId": "72fd881a-cc"}]
+    assert mayo.pick_forms(rows, [], True) == rows
+    assert mayo.pick_forms(rows, ["72fd", "8dec", "8decb417-aa"], False) == [rows[2], rows[0]]   # prefix ok, deduped
+    for bad in ("8", "zzz"):                                                                   # ambiguous / unknown
+        try:
+            mayo.pick_forms(rows, [bad], False)
+            raise AssertionError(bad)
+        except mayo.Fail as exc:
+            assert exc.code == mayo.EX_USAGE
+
+
 if __name__ == "__main__":
-    test_needs_reason(); test_next_actions(); test_log_line(); print("ok")
+    test_needs_reason(); test_next_actions(); test_log_line(); test_pick_forms(); print("ok")

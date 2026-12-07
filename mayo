@@ -74,6 +74,11 @@ API_MAP = {
         "PUT  LeaveRequestForms/Cancel": "撤銷 an approved form (Status 50): {LeaveRequestFormId, CancelReason}; goes to approval (Status 60)",
         "Status": "20 簽核中, 25 退回, 50 已核准, 60 撤銷簽核中 (from the detail dialog's button switch)",
     },
+    "approval (base /backend/pt/api/)": {
+        "GET  WaitApproveds/?pageNumber=&pageSize=": "待簽核: [{FormId, FormType, FormTypeName, EmployeeName, FormContent, FormDate, PartitionKey, Status, ...}]",
+        "PUT  waitApproveds/batchApprove": "body = those rows + {IsAgree: true, Comment} -> {Records, Success, Fail, ErrorMessage[]}",
+        "GET  reCheckInApproval/{FormId}?partitionKey=": "忘打卡 detail: ReasonsForMissedClocking, AttendanceOn, Language_Status",
+    },
     "fd (base /backend/fd/api/)": {
         "GET userInfo": "current employee",
     },
@@ -486,6 +491,74 @@ def cmd_raw(args, client):
 
 # ------------------------------------------------------------------- parser
 
+def pending_forms(client):
+    # ponytail: one page of 100; page with pageNumber if a supervisor ever has more waiting
+    return client.call("GET", "pt/api/WaitApproveds/?pageNumber=1&pageSize=100")
+
+
+def form_detail(client, r):
+    """Reason / agent / attachments the web shows when you open the form (known form types only)."""
+    if r["FormType"] == "LeaveForm":
+        d = client.call("GET", f"pt/api/LeaveRequestForms/{r['FormId']}")
+        return {"Reason": d.get("Reason") or "", "AgentName": d.get("AgentName"),
+                "Attachments": len(d.get("UploadFileArray") or [])}
+    if r["FormType"] == "reCheckInApprovalForm":
+        q = urllib.parse.urlencode({"partitionKey": r.get("PartitionKey") or ""})
+        d = client.call("GET", f"pt/api/reCheckInApproval/{r['FormId']}?{q}")
+        return {"Reason": d.get("ReasonsForMissedClocking") or d.get("CheckInPersonalReason") or ""}
+    return {}
+
+
+def form_line(r):
+    return f"{r['FormTypeName']}\t{r['EmployeeName']}\t{r['FormContent']}\t{r['FormDate']}\t{r['FormId']}"
+
+
+def cmd_pending(args, client):
+    rows = [{**r, **form_detail(client, r)} for r in pending_forms(client)]  # ponytail: one detail call per form
+
+    def human():
+        out = []
+        for r in rows:
+            extra = [f"reason: {r['Reason'] or '(blank)'}"] if "Reason" in r else []
+            extra += [f"agent {r['AgentName']}"] if r.get("AgentName") else []
+            extra += [f"{r['Attachments']} file(s)"] if r.get("Attachments") else []
+            out.append("\t".join([form_line(r)] + extra))
+        return "\n".join(out) or "(nothing waiting for you)"
+    return emit(args, rows, human)
+
+
+def pick_forms(rows, ids, take_all):
+    """Waiting forms to act on: all of them, or one per id (a unique FormId prefix is enough)."""
+    if take_all:
+        return rows
+    picked = {}
+    for i in ids:
+        hits = [r for r in rows if r["FormId"].startswith(i)]
+        if len(hits) != 1:
+            raise Fail(f"{i!r} matches {len(hits)} waiting forms (see `mayo pending`)", EX_USAGE)
+        picked[hits[0]["FormId"]] = hits[0]
+    return list(picked.values())
+
+
+def cmd_approve(args, client):
+    if bool(args.ids) == args.all:
+        raise Fail("give form ids from `mayo pending`, or --all", EX_USAGE)
+    forms = pick_forms(pending_forms(client), args.ids, args.all)
+    if not forms:
+        return emit(args, {"approved": False, "forms": []}, "(nothing waiting for you)")
+    lines = "\n".join(map(form_line, forms))
+    if not args.yes:
+        emit(args, {"approved": False, "forms": forms}, f"preview: approve {len(forms)}\n{lines}\nre-run with --yes")
+        return EX_OK
+    # Same body as the web's 批次簽核: the rows as WaitApproveds served them, plus the decision.
+    res = client.call("PUT", "pt/api/waitApproveds/batchApprove",
+                      body=[{**r, "IsAgree": True, "Comment": args.comment} for r in forms])
+    errors = "".join(f"\nerror: {e}" for e in res.get("ErrorMessage") or [])
+    emit(args, {"approved": True, "forms": forms, "result": res},
+         f"approved {res.get('Success')}/{res.get('Records')}\n{lines}{errors}")
+    return EX_ERR if res.get("Fail") else EX_OK
+
+
 GLOBAL_DEFAULTS = {"json": False, "debug": False, "timeout": 20}
 
 
@@ -539,6 +612,14 @@ def build_parser():
     sp.add_argument("--reason", help="撤銷原因, required for approved leave")
     sp.add_argument("--yes", action="store_true")
     sp.set_defaults(fn=cmd_leave_cancel)
+
+    sub.add_parser("pending", parents=[common], help="待簽核: forms waiting for your approval, with reasons").set_defaults(fn=cmd_pending)
+    sp = sub.add_parser("approve", parents=[common], help="簽核同意 waiting forms (preview unless --yes)")
+    sp.add_argument("ids", nargs="*", help="FormId (or a unique prefix) from `mayo pending`")
+    sp.add_argument("--all", action="store_true", help="every form waiting for you, any type")
+    sp.add_argument("--comment", default="", help="簽核意見")
+    sp.add_argument("--yes", action="store_true", help="actually approve")
+    sp.set_defaults(fn=cmd_approve)
 
     sub.add_parser("api-map", parents=[common], help="print the reverse-engineered endpoint map").set_defaults(fn=cmd_api_map)
     sp = sub.add_parser("raw", parents=[common], help="call any backend path, e.g. `mayo raw GET pt/api/GlobalConfigs`")
